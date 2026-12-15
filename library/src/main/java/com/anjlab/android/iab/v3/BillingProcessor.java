@@ -259,6 +259,21 @@ public class BillingProcessor extends BillingBase
 		}
 	}
 
+	/**
+	 * Package-private constructor for unit testing with an injected {@link BillingClient}.
+	 */
+	BillingProcessor(Context context, String licenseKey, String merchantId,
+					 IBillingHandler handler, BillingClient billingClient)
+	{
+		super(context.getApplicationContext());
+		signatureBase64 = licenseKey;
+		eventHandler = handler;
+		cachedProducts = new BillingCache(getContext(), MANAGED_PRODUCTS_CACHE_KEY);
+		cachedSubscriptions = new BillingCache(getContext(), SUBSCRIPTIONS_CACHE_KEY);
+		developerMerchantId = merchantId;
+		billingService = billingClient;
+	}
+
 	private static Intent getBindServiceIntent()
 	{
 		Intent intent = new Intent("com.android.vending.billing.InAppBillingService.BIND");
@@ -281,44 +296,7 @@ public class BillingProcessor extends BillingBase
 			public void onPurchasesUpdated(@NonNull BillingResult billingResult,
 										   @Nullable List<Purchase> purchases)
 			{
-				int responseCode = billingResult.getResponseCode();
-
-				if (responseCode == BillingClient.BillingResponseCode.OK)
-				{
-					if (purchases != null)
-					{
-						for (final Purchase purchase : purchases)
-						{
-							handlePurchase(purchase);
-						}
-					}
-				}
-				else if (responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
-				{
-					String purchasePayload = getPurchasePayload();
-					if (TextUtils.isEmpty(purchasePayload))
-					{
-						loadOwnedPurchasesFromGoogleAsync(null);
-					}
-					else
-					{
-						handleItemAlreadyOwned(purchasePayload.split(":")[1]);
-						savePurchasePayload(null);
-					}
-
-					reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()));
-
-				}
-				else if (responseCode == BillingClient.BillingResponseCode.USER_CANCELED
-						|| responseCode == BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE
-						|| responseCode == BillingClient.BillingResponseCode.BILLING_UNAVAILABLE
-						|| responseCode == BillingClient.BillingResponseCode.ITEM_UNAVAILABLE
-						|| responseCode == BillingClient.BillingResponseCode.DEVELOPER_ERROR
-						|| responseCode == BillingClient.BillingResponseCode.ERROR
-						|| responseCode == BillingClient.BillingResponseCode.ITEM_NOT_OWNED)
-				{
-					reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()));
-				}
+				handlePurchasesUpdated(billingResult, purchases);
 			}
 		};
 
@@ -331,6 +309,50 @@ public class BillingProcessor extends BillingBase
 				.enablePendingPurchases(pendingPurchasesParams)
 				.enableAutoServiceReconnection()
 				.build();
+	}
+
+	void handlePurchasesUpdated(@NonNull BillingResult billingResult,
+								@Nullable List<Purchase> purchases)
+	{
+		int responseCode = billingResult.getResponseCode();
+
+		if (responseCode == BillingClient.BillingResponseCode.OK)
+		{
+			if (purchases != null)
+			{
+				for (final Purchase purchase : purchases)
+				{
+					handlePurchase(purchase);
+				}
+			}
+		}
+		else if (responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
+		{
+			String purchasePayload = getPurchasePayload();
+			if (TextUtils.isEmpty(purchasePayload))
+			{
+				loadOwnedPurchasesFromGoogleAsync(null);
+			}
+			else
+			{
+				String[] payloadParts = purchasePayload.split(":");
+				if (payloadParts.length > 1 && !TextUtils.isEmpty(payloadParts[1]))
+				{
+					handleItemAlreadyOwned(payloadParts[1]);
+				}
+				else
+				{
+					loadOwnedPurchasesFromGoogleAsync(null);
+				}
+				savePurchasePayload(null);
+			}
+
+			reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()));
+		}
+		else
+		{
+			reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()));
+		}
 	}
 
 	/**
@@ -452,7 +474,12 @@ public class BillingProcessor extends BillingBase
 	**/
 	public void release()
 	{
-		if (isConnected())
+		if (handler != null)
+		{
+			handler.removeCallbacksAndMessages(null);
+		}
+		reconnectPending.set(false);
+		if (isInitialized())
 		{
 			Log.d(LOG_TAG, "BillingClient can only be used once -- closing connection");
 			billingService.endConnection();
@@ -819,19 +846,19 @@ public class BillingProcessor extends BillingBase
 							 @Nullable final String obfuscatedAccountId,
 							 @Nullable final String obfuscatedProfileId)
 	{
-		if (!isConnected() || TextUtils.isEmpty(productId) || TextUtils.isEmpty(purchaseType))
+		if (TextUtils.isEmpty(productId))
+		{
+			reportBillingError(Constants.BILLING_ERROR_PRODUCT_ID_NOT_SPECIFIED, null);
+			return false;
+		}
+
+		if (!isConnected() || TextUtils.isEmpty(purchaseType))
 		{
 			if (!isConnected())
 			{
 				retryBillingClientConnection();
 			}
 
-			return false;
-		}
-
-		if (TextUtils.isEmpty(productId))
-		{
-			reportBillingError(Constants.BILLING_ERROR_PRODUCT_ID_NOT_SPECIFIED, null);
 			return false;
 		}
 
@@ -1078,12 +1105,16 @@ public class BillingProcessor extends BillingBase
 		if (!isConnected())
 		{
 			reportPurchasesError(listener);
+			retryBillingClientConnection();
+			return;
 		}
 
 		try
 		{
 			PurchaseInfo purchaseInfo = getPurchaseInfo(productId, cachedProducts);
-			if (purchaseInfo != null && !TextUtils.isEmpty(purchaseInfo.purchaseData.purchaseToken))
+			if (purchaseInfo != null
+				&& purchaseInfo.purchaseData != null
+				&& !TextUtils.isEmpty(purchaseInfo.purchaseData.purchaseToken))
 			{
 				ConsumeParams consumeParams =
 						ConsumeParams.newBuilder()
@@ -1112,6 +1143,10 @@ public class BillingProcessor extends BillingBase
 						}
 					}
 				});
+			}
+			else
+			{
+				reportPurchasesError(listener);
 			}
 		}
 		catch (Exception e)
@@ -1427,6 +1462,10 @@ public class BillingProcessor extends BillingBase
 
 	public boolean isValidPurchaseInfo(PurchaseInfo purchaseInfo)
 	{
+		if (purchaseInfo == null || purchaseInfo.purchaseData == null)
+		{
+			return false;
+		}
 		return verifyPurchaseSignature(purchaseInfo.purchaseData.productId,
 									   purchaseInfo.responseData,
 									   purchaseInfo.signature) &&
