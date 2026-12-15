@@ -73,6 +73,21 @@ public class BillingProcessor extends BillingBase
 
 		void onBillingError(int errorCode, @Nullable Throwable error);
 
+		/**
+		 * Called when a billing error occurs, including the associated {@code productId}
+		 * when the error is tied to a specific product (or {@code null} for connection-level
+		 * or multi-product errors).
+		 *
+		 * <p>Default implementation delegates to {@link #onBillingError(int, Throwable)} for
+		 * full source and binary compatibility with existing implementations. Override this
+		 * overload instead of {@link #onBillingError(int, Throwable)} if you want product
+		 * context.
+		 */
+		default void onBillingError(int errorCode, @Nullable Throwable error, @Nullable String productId)
+		{
+			onBillingError(errorCode, error);
+		}
+
 		void onBillingInitialized();
 
 		/**
@@ -259,6 +274,21 @@ public class BillingProcessor extends BillingBase
 		}
 	}
 
+	/**
+	 * Package-private constructor for unit testing with an injected {@link BillingClient}.
+	 */
+	BillingProcessor(Context context, String licenseKey, String merchantId,
+					 IBillingHandler handler, BillingClient billingClient)
+	{
+		super(context.getApplicationContext());
+		signatureBase64 = licenseKey;
+		eventHandler = handler;
+		cachedProducts = new BillingCache(getContext(), MANAGED_PRODUCTS_CACHE_KEY);
+		cachedSubscriptions = new BillingCache(getContext(), SUBSCRIPTIONS_CACHE_KEY);
+		developerMerchantId = merchantId;
+		billingService = billingClient;
+	}
+
 	private static Intent getBindServiceIntent()
 	{
 		Intent intent = new Intent("com.android.vending.billing.InAppBillingService.BIND");
@@ -281,44 +311,7 @@ public class BillingProcessor extends BillingBase
 			public void onPurchasesUpdated(@NonNull BillingResult billingResult,
 										   @Nullable List<Purchase> purchases)
 			{
-				int responseCode = billingResult.getResponseCode();
-
-				if (responseCode == BillingClient.BillingResponseCode.OK)
-				{
-					if (purchases != null)
-					{
-						for (final Purchase purchase : purchases)
-						{
-							handlePurchase(purchase);
-						}
-					}
-				}
-				else if (responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
-				{
-					String purchasePayload = getPurchasePayload();
-					if (TextUtils.isEmpty(purchasePayload))
-					{
-						loadOwnedPurchasesFromGoogleAsync(null);
-					}
-					else
-					{
-						handleItemAlreadyOwned(purchasePayload.split(":")[1]);
-						savePurchasePayload(null);
-					}
-
-					reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()));
-
-				}
-				else if (responseCode == BillingClient.BillingResponseCode.USER_CANCELED
-						|| responseCode == BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE
-						|| responseCode == BillingClient.BillingResponseCode.BILLING_UNAVAILABLE
-						|| responseCode == BillingClient.BillingResponseCode.ITEM_UNAVAILABLE
-						|| responseCode == BillingClient.BillingResponseCode.DEVELOPER_ERROR
-						|| responseCode == BillingClient.BillingResponseCode.ERROR
-						|| responseCode == BillingClient.BillingResponseCode.ITEM_NOT_OWNED)
-				{
-					reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()));
-				}
+				handlePurchasesUpdated(billingResult, purchases);
 			}
 		};
 
@@ -331,6 +324,53 @@ public class BillingProcessor extends BillingBase
 				.enablePendingPurchases(pendingPurchasesParams)
 				.enableAutoServiceReconnection()
 				.build();
+	}
+
+	void handlePurchasesUpdated(@NonNull BillingResult billingResult,
+								@Nullable List<Purchase> purchases)
+	{
+		int responseCode = billingResult.getResponseCode();
+
+		if (responseCode == BillingClient.BillingResponseCode.OK)
+		{
+			if (purchases != null)
+			{
+				for (final Purchase purchase : purchases)
+				{
+					handlePurchase(purchase);
+				}
+			}
+		}
+		else if (responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
+		{
+			String purchasePayload = getPurchasePayload();
+			String productId = extractProductIdFromPayload(purchasePayload);
+			if (TextUtils.isEmpty(purchasePayload))
+			{
+				loadOwnedPurchasesFromGoogleAsync(null);
+			}
+			else
+			{
+				if (productId != null)
+				{
+					handleItemAlreadyOwned(productId);
+				}
+				savePurchasePayload(null);
+			}
+
+			reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()), productId);
+		}
+		else if (responseCode == BillingClient.BillingResponseCode.USER_CANCELED
+				|| responseCode == BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE
+				|| responseCode == BillingClient.BillingResponseCode.BILLING_UNAVAILABLE
+				|| responseCode == BillingClient.BillingResponseCode.ITEM_UNAVAILABLE
+				|| responseCode == BillingClient.BillingResponseCode.DEVELOPER_ERROR
+				|| responseCode == BillingClient.BillingResponseCode.ERROR
+				|| responseCode == BillingClient.BillingResponseCode.ITEM_NOT_OWNED)
+		{
+			String productId = extractProductIdFromPayload(getPurchasePayload());
+			reportBillingError(responseCode, new Throwable(billingResult.getDebugMessage()), productId);
+		}
 	}
 
 	/**
@@ -740,7 +780,7 @@ public class BillingProcessor extends BillingBase
 		catch (Exception e)
 		{
 			Log.e(LOG_TAG, "Error in purchase(ProductDetails)", e);
-			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e);
+			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e, productDetails.getProductId());
 		}
 		return false;
 	}
@@ -874,7 +914,8 @@ public class BillingProcessor extends BillingBase
 								Log.d("onProductDetailsResponse: ", "product id mismatch with Product type");
 								reportBillingError(
 										Constants.BILLING_ERROR_FAILED_TO_INITIALIZE_PURCHASE,
-										null);
+										null,
+										productId);
 							}
 						}
 					});
@@ -884,7 +925,7 @@ public class BillingProcessor extends BillingBase
 		catch (Exception e)
 		{
 			Log.e(LOG_TAG, "Error in purchase", e);
-			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e);
+			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e, productId);
 		}
 		return false;
 	}
@@ -914,7 +955,9 @@ public class BillingProcessor extends BillingBase
 					if (offers == null || offers.isEmpty())
 					{
 						reportBillingError(
-								Constants.BILLING_ERROR_FAILED_TO_INITIALIZE_PURCHASE, null);
+								Constants.BILLING_ERROR_FAILED_TO_INITIALIZE_PURCHASE,
+								null,
+								productId);
 						return;
 					}
 					// Prefer a free trial, then an introductory offer, then the base
@@ -1004,14 +1047,14 @@ public class BillingProcessor extends BillingBase
 		{
 			// Google reported ITEM_ALREADY_OWNED but neither cache holds the record
 			// — surface a billing error instead of NPE'ing in checkMerchant.
-			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, null);
+			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, null, productId);
 			return;
 		}
 
 		if (!checkMerchant(details))
 		{
 			Log.i(LOG_TAG, "Invalid or tampered merchant id!");
-			reportBillingError(Constants.BILLING_ERROR_INVALID_MERCHANT_ID, null);
+			reportBillingError(Constants.BILLING_ERROR_INVALID_MERCHANT_ID, null, productId);
 		}
 
 		if (eventHandler != null)
@@ -1107,7 +1150,8 @@ public class BillingProcessor extends BillingBase
 						{
 							Log.d(LOG_TAG, "Failure consume " + productId + " purchase.");
 							reportBillingError(Constants.BILLING_ERROR_CONSUME_FAILED,
-											   new Exception(billingResult.getDebugMessage()));
+											   new Exception(billingResult.getDebugMessage()),
+											   productId);
 							reportPurchasesError(listener);
 						}
 					}
@@ -1117,7 +1161,7 @@ public class BillingProcessor extends BillingBase
 		catch (Exception e)
 		{
 			Log.e(LOG_TAG, "Error in consumePurchase", e);
-			reportBillingError(Constants.BILLING_ERROR_CONSUME_FAILED, e);
+			reportBillingError(Constants.BILLING_ERROR_CONSUME_FAILED, e, productId);
 			reportPurchasesError(listener);
 		}
 	}
@@ -1197,7 +1241,9 @@ public class BillingProcessor extends BillingBase
 							}
 							else
 							{
-								reportBillingError(response, null);
+								String singleProductId =
+										productIdList.size() == 1 ? productIdList.get(0) : null;
+								reportBillingError(response, null, singleProductId);
 								String errorMessage = String.format(Locale.US,
 																	"Failed to retrieve info for %d products, %d",
 																	productIdList.size(), response);
@@ -1211,7 +1257,8 @@ public class BillingProcessor extends BillingBase
 		catch (Exception e)
 		{
 			Log.e(LOG_TAG, "Failed to call queryProductDetails", e);
-			reportBillingError(Constants.BILLING_ERROR_SKUDETAILS_FAILED, e);
+			String singleProductId = productIdList.size() == 1 ? productIdList.get(0) : null;
+			reportBillingError(Constants.BILLING_ERROR_SKUDETAILS_FAILED, e, singleProductId);
 
 			String msg = e.getLocalizedMessage();
 			reportProductDetailsErrorCaller(msg != null ? msg : "Unknown error", listener);
@@ -1375,10 +1422,11 @@ public class BillingProcessor extends BillingBase
 	{
 		String purchaseData = purchase.getOriginalJson();
 		String dataSignature = purchase.getSignature();
+		String productId = null;
 		try
 		{
 			JSONObject purchaseJsonObject = new JSONObject(purchaseData);
-			String productId = purchaseJsonObject.getString(Constants.RESPONSE_PRODUCT_ID);
+			productId = purchaseJsonObject.getString(Constants.RESPONSE_PRODUCT_ID);
 			if (verifyPurchaseSignature(productId, purchaseData, dataSignature))
 			{
 				String purchaseType =
@@ -1397,13 +1445,13 @@ public class BillingProcessor extends BillingBase
 			else
 			{
 				Log.e(LOG_TAG, "Public key signature doesn't match!");
-				reportBillingError(Constants.BILLING_ERROR_INVALID_SIGNATURE, null);
+				reportBillingError(Constants.BILLING_ERROR_INVALID_SIGNATURE, null, productId);
 			}
 		}
 		catch (Exception e)
 		{
 			Log.e(LOG_TAG, "Error in verifyAndCachePurchase", e);
-			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e);
+			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e, productId);
 		}
 		savePurchasePayload(null);
 	}
@@ -1453,11 +1501,27 @@ public class BillingProcessor extends BillingBase
 		return loadString(getPreferencesBaseKey() + PURCHASE_PAYLOAD_CACHE_KEY, null);
 	}
 
-	private void reportBillingError(int errorCode, Throwable error)
+	@Nullable
+	private String extractProductIdFromPayload(@Nullable String purchasePayload)
+	{
+		if (TextUtils.isEmpty(purchasePayload))
+		{
+			return null;
+		}
+		String[] parts = purchasePayload.split(":");
+		return (parts.length > 1 && !TextUtils.isEmpty(parts[1])) ? parts[1] : null;
+	}
+
+	private void reportBillingError(int errorCode, @Nullable Throwable error)
+	{
+		reportBillingError(errorCode, error, null);
+	}
+
+	private void reportBillingError(int errorCode, @Nullable Throwable error, @Nullable String productId)
 	{
 		if (eventHandler != null && handler != null)
 		{
-			handler.post(() -> eventHandler.onBillingError(errorCode, error));
+			handler.post(() -> eventHandler.onBillingError(errorCode, error, productId));
 		}
 	}
 
@@ -1555,7 +1619,13 @@ public class BillingProcessor extends BillingBase
 								}
 								else
 								{
-									reportBillingError(Constants.BILLING_ERROR_FAILED_TO_ACKNOWLEDGE_PURCHASE, null);
+									List<String> products = purchase.getProducts();
+									String productId = (products != null && !products.isEmpty())
+											? products.get(0) : null;
+									reportBillingError(
+											Constants.BILLING_ERROR_FAILED_TO_ACKNOWLEDGE_PURCHASE,
+											null,
+											productId);
 								}
 							}
 						});
@@ -1582,16 +1652,18 @@ public class BillingProcessor extends BillingBase
 		}
 		String purchaseData = purchase.getOriginalJson();
 		String dataSignature = purchase.getSignature();
+		String productId = null;
 		try
 		{
 			JSONObject purchaseJsonObject = new JSONObject(purchaseData);
-			String productId = purchaseJsonObject.getString(Constants.RESPONSE_PRODUCT_ID);
+			productId = purchaseJsonObject.getString(Constants.RESPONSE_PRODUCT_ID);
 			if (!verifyPurchaseSignature(productId, purchaseData, dataSignature))
 			{
 				Log.e(LOG_TAG, "Public key signature doesn't match!");
-				reportBillingError(Constants.BILLING_ERROR_INVALID_SIGNATURE, null);
+				reportBillingError(Constants.BILLING_ERROR_INVALID_SIGNATURE, null, productId);
 				return;
 			}
+			final String resolvedProductId = productId;
 			final PurchaseInfo purchaseInfo = new PurchaseInfo(purchaseData,
 															   dataSignature,
 															   getPurchasePayload());
@@ -1605,7 +1677,7 @@ public class BillingProcessor extends BillingBase
 				{
 					if (eventHandler != null)
 					{
-						eventHandler.onPurchasePending(productId, purchaseInfo);
+						eventHandler.onPurchasePending(resolvedProductId, purchaseInfo);
 					}
 				}
 			});
@@ -1613,7 +1685,7 @@ public class BillingProcessor extends BillingBase
 		catch (Exception e)
 		{
 			Log.e(LOG_TAG, "Error in reportPendingPurchase", e);
-			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e);
+			reportBillingError(Constants.BILLING_ERROR_OTHER_ERROR, e, productId);
 		}
 	}
 }
