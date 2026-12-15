@@ -50,7 +50,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.os.AsyncTask;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -163,45 +162,55 @@ public class BillingProcessor extends BillingBase
 	private IBillingHandler eventHandler;
 	private String developerMerchantId;
 	private boolean isSubsUpdateSupported;
-	private boolean isHistoryTaskExecuted = false;
+	private final AtomicBoolean isHistoryTaskExecuted = new AtomicBoolean(false);
 
 	private Handler handler = new Handler(Looper.getMainLooper());
 
-	private class HistoryInitializationTask extends AsyncTask<Void, Void, Boolean>
+	/**
+	 * Reconciles owned purchases from Google Play before firing {@code onPurchaseHistoryRestored}
+	 * and {@code onBillingInitialized}. Previously this ran inside an {@code AsyncTask} that
+	 * called the asynchronous {@link #loadOwnedPurchasesFromGoogleAsync} with a {@code null}
+	 * listener and immediately fired both callbacks in {@code onPostExecute} before Play had
+	 * responded, leaving {@code listOwnedProducts()} / {@code isPurchased()} stale or empty
+	 * inside those callbacks (#550).
+	 */
+	private void loadOwnedPurchasesAndNotifyInitialized()
 	{
-		@Override
-		protected Boolean doInBackground(Void... nothing)
+		if (!isHistoryTaskExecuted.compareAndSet(false, true))
 		{
-			// Always refresh on init. The cache is only appended to from the
-			// purchase callback path (handlePurchase -> verifyAndCachePurchase),
-			// so without reconciling against Google's canonical owned list here,
-			// a refunded product stays cached as "owned" forever — see #435.
-			// loadOwnedPurchasesFromGoogleAsync clears and repopulates the cache
-			// on success.
-			final boolean firstRestore = !isPurchaseHistoryRestored();
-			loadOwnedPurchasesFromGoogleAsync(null);
-			return firstRestore;
+			return;
 		}
 
-		@Override
-		protected void onPostExecute(Boolean restored)
+		// Always refresh on init so refunded products are dropped from the local cache (#435).
+		final boolean firstRestore = !isPurchaseHistoryRestored();
+		loadOwnedPurchasesFromGoogleAsync(new IPurchasesResponseListener()
 		{
-
-			isHistoryTaskExecuted = true;
-
-			if (restored)
+			@Override
+			public void onPurchasesSuccess()
 			{
-				setPurchaseHistoryRestored();
+				if (firstRestore)
+				{
+					setPurchaseHistoryRestored();
+					if (eventHandler != null)
+					{
+						eventHandler.onPurchaseHistoryRestored();
+					}
+				}
 				if (eventHandler != null)
 				{
-					eventHandler.onPurchaseHistoryRestored();
+					eventHandler.onBillingInitialized();
 				}
 			}
-			if (eventHandler != null)
+
+			@Override
+			public void onPurchasesError()
 			{
-				eventHandler.onBillingInitialized();
+				if (eventHandler != null)
+				{
+					eventHandler.onBillingInitialized();
+				}
 			}
-		}
+		});
 	}
 
 	/**
@@ -257,6 +266,21 @@ public class BillingProcessor extends BillingBase
 		{
 			initialize();
 		}
+	}
+
+	/**
+	 * Package-private constructor for unit testing with an injected {@link BillingClient}.
+	 */
+	BillingProcessor(Context context, String licenseKey, String merchantId,
+					 IBillingHandler handler, BillingClient billingClient)
+	{
+		super(context.getApplicationContext());
+		signatureBase64 = licenseKey;
+		eventHandler = handler;
+		cachedProducts = new BillingCache(getContext(), MANAGED_PRODUCTS_CACHE_KEY);
+		cachedSubscriptions = new BillingCache(getContext(), SUBSCRIPTIONS_CACHE_KEY);
+		developerMerchantId = merchantId;
+		billingService = billingClient;
 	}
 
 	private static Intent getBindServiceIntent()
@@ -358,15 +382,12 @@ public class BillingProcessor extends BillingBase
 		// never run twice.
 		if (billingService.isReady())
 		{
-			if (!isHistoryTaskExecuted)
-			{
-				new HistoryInitializationTask().execute();
-			}
+			loadOwnedPurchasesAndNotifyInitialized();
 			return;
 		}
 
 		// Not ready yet: bring the connection up ourselves. The listener below
-		// schedules HistoryInitializationTask on success.
+		// loads owned purchases and notifies initialization on success.
 		{
 			billingService.startConnection(new BillingClientStateListener()
 			{
@@ -379,11 +400,8 @@ public class BillingProcessor extends BillingBase
 						// The BillingClient is ready. You can query purchases here.
 						Log.d("GooglePlayConnection; ", "IsConnected");
 
-						//Initialize history of purchases if any exist.
-						if (!isHistoryTaskExecuted)
-						{
-							new HistoryInitializationTask().execute();
-						}
+						// Initialize history of purchases if any exist.
+						loadOwnedPurchasesAndNotifyInitialized();
 					}
 					else
 					{
@@ -507,6 +525,7 @@ public class BillingProcessor extends BillingBase
 				if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK)
 				{
 					cacheStorage.clear();
+					boolean hadParseError = false;
 					for (Purchase purchaseItem : list)
 					{
 						String jsonData = purchaseItem.getOriginalJson();
@@ -531,12 +550,19 @@ public class BillingProcessor extends BillingBase
 								reportBillingError(
 										Constants.BILLING_ERROR_FAILED_LOAD_PURCHASES, e);
 								Log.e(LOG_TAG, "Error in loadPurchasesByType", e);
-								reportPurchasesError(listener);
+								hadParseError = true;
 							}
 						}
 					}
 
-					reportPurchasesSuccess(listener);
+					if (hadParseError)
+					{
+						reportPurchasesError(listener);
+					}
+					else
+					{
+						reportPurchasesSuccess(listener);
+					}
 				}
 				else
 				{
