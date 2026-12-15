@@ -19,9 +19,9 @@ import android.content.Context;
 import android.text.TextUtils;
 
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 class BillingCache extends BillingBase
@@ -79,11 +79,15 @@ class BillingCache extends BillingBase
 		for (String productId : data.keySet())
 		{
 			PurchaseInfo info = data.get(productId);
-			output.add(productId + LINE_DELIMITER + info.responseData + LINE_DELIMITER +
-					   info.signature);
+			String entry = productId + LINE_DELIMITER + info.responseData;
+			if (info.signature != null)
+			{
+				entry += LINE_DELIMITER + info.signature;
+			}
+			output.add(entry);
 		}
 		saveString(getPreferencesCacheKey(), TextUtils.join(ENTRY_DELIMITER, output));
-		version = Long.toString(new Date().getTime());
+		version = UUID.randomUUID().toString();
 		saveString(getPreferencesVersionKey(), version);
 	}
 
@@ -102,7 +106,10 @@ class BillingCache extends BillingBase
 	void put(String productId, String details, String signature)
 	{
 		reloadDataIfNeeded();
-		if (!data.containsKey(productId))
+		PurchaseInfo existing = data.get(productId);
+		if (existing == null
+			|| !TextUtils.equals(existing.responseData, details)
+			|| !TextUtils.equals(existing.signature, signature))
 		{
 			data.put(productId, new PurchaseInfo(details, signature));
 			flush();
@@ -142,6 +149,7 @@ class BillingCache extends BillingBase
 
 	List<String> getContents()
 	{
+		reloadDataIfNeeded();
 		return new ArrayList<>(data.keySet());
 	}
 

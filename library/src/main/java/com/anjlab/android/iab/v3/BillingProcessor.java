@@ -259,6 +259,21 @@ public class BillingProcessor extends BillingBase
 		}
 	}
 
+	/**
+	 * Package-private constructor for unit testing with an injected {@link BillingClient}.
+	 */
+	BillingProcessor(Context context, String licenseKey, String merchantId,
+					 IBillingHandler handler, BillingClient billingClient)
+	{
+		super(context.getApplicationContext());
+		signatureBase64 = licenseKey;
+		eventHandler = handler;
+		cachedProducts = new BillingCache(getContext(), MANAGED_PRODUCTS_CACHE_KEY);
+		cachedSubscriptions = new BillingCache(getContext(), SUBSCRIPTIONS_CACHE_KEY);
+		developerMerchantId = merchantId;
+		billingService = billingClient;
+	}
+
 	private static Intent getBindServiceIntent()
 	{
 		Intent intent = new Intent("com.android.vending.billing.InAppBillingService.BIND");
@@ -509,6 +524,14 @@ public class BillingProcessor extends BillingBase
 					cacheStorage.clear();
 					for (Purchase purchaseItem : list)
 					{
+						// queryPurchasesAsync() returns both PURCHASED and PENDING items.
+						// Only PURCHASED items represent completed, entitled ownership;
+						// caching PENDING items would cause isPurchased()/isSubscribed()
+						// to grant entitlement before payment clears.
+						if (purchaseItem.getPurchaseState() != Purchase.PurchaseState.PURCHASED)
+						{
+							continue;
+						}
 						String jsonData = purchaseItem.getOriginalJson();
 						if (!TextUtils.isEmpty(jsonData))
 						{
