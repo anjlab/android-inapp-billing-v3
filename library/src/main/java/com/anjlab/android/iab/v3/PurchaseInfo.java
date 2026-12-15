@@ -19,6 +19,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Date;
+import java.util.Objects;
 
 import android.os.Parcel;
 import android.os.Parcelable;
@@ -162,15 +163,27 @@ public class PurchaseInfo implements Parcelable
         {
             return true;
         }
-        if (o == null || !(o instanceof PurchaseInfo))
+        if (!(o instanceof PurchaseInfo))
         {
             return false;
         }
         PurchaseInfo other = (PurchaseInfo) o;
-        return responseData.equals(other.responseData)
-               && signature.equals(other.signature)
-               && developerPayload.equals(other.developerPayload)
-               && purchaseData.purchaseToken.equals(other.purchaseData.purchaseToken)
-               && purchaseData.purchaseTime.equals(other.purchaseData.purchaseTime);
+        String thisToken = purchaseData != null ? purchaseData.purchaseToken : null;
+        String otherToken = other.purchaseData != null ? other.purchaseData.purchaseToken : null;
+        Date thisTime = purchaseData != null ? purchaseData.purchaseTime : null;
+        Date otherTime = other.purchaseData != null ? other.purchaseData.purchaseTime : null;
+        return Objects.equals(responseData, other.responseData)
+               && Objects.equals(signature, other.signature)
+               && Objects.equals(developerPayload, other.developerPayload)
+               && Objects.equals(thisToken, otherToken)
+               && Objects.equals(thisTime, otherTime);
+    }
+
+    @Override
+    public int hashCode()
+    {
+        String token = purchaseData != null ? purchaseData.purchaseToken : null;
+        Date time = purchaseData != null ? purchaseData.purchaseTime : null;
+        return Objects.hash(responseData, signature, developerPayload, token, time);
     }
 }
