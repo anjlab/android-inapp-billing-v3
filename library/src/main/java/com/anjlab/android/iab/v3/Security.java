@@ -63,10 +63,10 @@ class Security
         {
 
             if (
-                    productId.equals("android.test.purchased") ||
-                    productId.equals("android.test.canceled") ||
-                    productId.equals("android.test.refunded") ||
-                    productId.equals("android.test.item_unavailable")
+                    "android.test.purchased".equals(productId) ||
+                    "android.test.canceled".equals(productId) ||
+                    "android.test.refunded".equals(productId) ||
+                    "android.test.item_unavailable".equals(productId)
                     )
             {
                 return true;
