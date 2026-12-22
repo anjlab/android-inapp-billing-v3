@@ -536,6 +536,14 @@ public class BillingProcessor extends BillingBase
 					cacheStorage.clear();
 					for (Purchase purchaseItem : list)
 					{
+						// queryPurchasesAsync() returns both PURCHASED and PENDING items.
+						// Only PURCHASED items represent completed, entitled ownership;
+						// caching PENDING items would cause isPurchased()/isSubscribed()
+						// to grant entitlement before payment clears.
+						if (purchaseItem.getPurchaseState() != Purchase.PurchaseState.PURCHASED)
+						{
+							continue;
+						}
 						String jsonData = purchaseItem.getOriginalJson();
 						if (!TextUtils.isEmpty(jsonData))
 						{
