@@ -1,4 +1,4 @@
-# Android In-App Billing v3 Library [![Build Status](https://github.com/anjlab/android-inapp-billing-v3/actions/workflows/connected-check.yml/badge.svg)](https://github.com/anjlab/android-inapp-billing-v3/actions/workflows/connected-check.yml)  [![Maven Central](https://maven-badges.herokuapp.com/maven-central/com.anjlab.android.iab.v3/library/badge.svg)](https://maven-badges.herokuapp.com/maven-central/com.anjlab.android.iab.v3/library)
+# Android In-App Billing v3 Library [![Build Status](https://github.com/anjlab/android-inapp-billing-v3/actions/workflows/connected-check.yml/badge.svg)](https://github.com/anjlab/android-inapp-billing-v3/actions/workflows/connected-check.yml)  [![Maven Central](https://img.shields.io/maven-central/v/com.anjlab.android.iab.v3/library)](https://central.sonatype.com/artifact/com.anjlab.android.iab.v3/library)
 This is a simple, straight-forward wrapper around **Google Play Billing Library 9.x**.
 
 It supports: In-App Product Purchases (both non-consumable and consumable) and Subscriptions.
